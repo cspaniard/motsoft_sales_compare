@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="motsoft_sales_compare_wizard_form" model="ir.ui.view">
+        <field name="name">motsoft.sales.compare.wizard.form</field>
+        <field name="model">motsoft.sales.compare.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Comparativa de ventas por producto">
+                <field name="state" invisible="1"/>
+                <group states="choose">
+                    <group string="Periodo">
+                        <field name="year"/>
+                        <field name="granularity" widget="radio"/>
+                        <field name="company_id" groups="base.group_multi_company"/>
+                    </group>
+                    <group string="Agrupación">
+                        <field name="group_by" widget="radio"/>
+                    </group>
+                    <group string="Filtros">
+                        <field name="user_ids" widget="many2many_tags"
+                               placeholder="Vacío = todos los comerciales"/>
+                        <field name="partner_ids" widget="many2many_tags"
+                               placeholder="Vacío = todas las direcciones"/>
+                    </group>
+                    <group string="Formato">
+                        <field name="show_diff_units"/>
+                        <field name="show_diff_pct"/>
+                        <field name="use_colors"/>
+                    </group>
+                </group>
+                <group states="done">
+                    <field name="file_name" invisible="1"/>
+                    <field name="file_data" filename="file_name" readonly="1"/>
+                </group>
+                <footer>
+                    <button name="action_export" string="Generar XLSX" type="object"
+                            class="btn-primary" states="choose"/>
+                    <button string="Cerrar" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="motsoft_sales_compare_wizard_action" model="ir.actions.act_window">
+        <field name="name">Comparativa de ventas por producto</field>
+        <field name="res_model">motsoft.sales.compare.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="motsoft_sales_compare_menu"
+              name="Comparativa de ventas (XLSX)"
+              parent="sale.menu_sale_report"
+              action="motsoft_sales_compare_wizard_action"
+              groups="sales_team.group_sale_salesman"
+              sequence="90"/>
+</odoo>
