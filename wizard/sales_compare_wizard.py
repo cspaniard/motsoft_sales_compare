@@ -21,6 +21,7 @@ HEADER_BG = '#D9D9D9'
 HEADER_DIFF_BG = '#BFBFBF'
 COLOR_POS = '#00863D'
 COLOR_NEG = '#C00000'
+COLOR_ALT_BG = '#AAFFFF'
 
 # Formato base de TODAS las celdas (usadas o no)
 BASE_FORMAT = {
@@ -227,9 +228,11 @@ class MotsoftSalesCompareWizard(models.TransientModel):
         last_col = total_col + per - 1 if has_total else total_col - 1
 
         # Escritura de filas
-        def diff_format(value, bold, top, is_pct=False):
+        def diff_format(value, bold, top, is_pct=False, shade=False):
             kw = {'num_format': pct_fmt if is_pct else num_fmt, 'bold': bold,
                   'top': 1 if top else 0}
+            if shade:
+                kw['bg_color'] = COLOR_ALT_BG
             if colors:
                 if value > 0:
                     kw['font_color'] = COLOR_POS
@@ -237,8 +240,11 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                     kw['font_color'] = COLOR_NEG
             return F(**kw)
 
-        def write_period(row, col, prev, curr, bold, top):
-            qfmt = F(num_format=num_fmt, bold=bold, top=1 if top else 0)
+        def write_period(row, col, prev, curr, bold, top, shade=False):
+            qkw = {'num_format': num_fmt, 'bold': bold, 'top': 1 if top else 0}
+            if shade:
+                qkw['bg_color'] = COLOR_ALT_BG
+            qfmt = F(**qkw)
             for off, val in ((0, prev), (1, curr)):
                 if val:
                     ws.write_number(row, col + off, val, qfmt)
@@ -247,14 +253,14 @@ class MotsoftSalesCompareWizard(models.TransientModel):
             c = col + 2
             if self.show_diff_units:
                 d = round(curr - prev, 6)
-                ws.write_number(row, c, d, diff_format(d, bold, top))
+                ws.write_number(row, c, d, diff_format(d, bold, top, False, shade))
                 c += 1
             if self.show_diff_pct:
                 if prev:
                     p = (curr - prev) / prev
-                    ws.write_number(row, c, p, diff_format(p, bold, top, True))
+                    ws.write_number(row, c, p, diff_format(p, bold, top, True, shade))
                 else:
-                    ws.write_blank(row, c, None, diff_format(0, bold, top, True))
+                    ws.write_blank(row, c, None, diff_format(0, bold, top, True, shade))
 
         def write_row(row, label, vals, bold=False, top=False, indent=0):
             ws.write(row, 0, label, F(bold=bold, indent=indent, top=1 if top else 0))
@@ -264,9 +270,12 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                 c = vals.get((1, i), 0.0)
                 tp += p
                 tc += c
-                write_period(row, 1 + i * per, p, c, bold, top)
+                # Grupos pares (0, 2, 4...) con fondo; impares sin fondo
+                write_period(row, 1 + i * per, p, c, bold, top, shade=(n_periods > 1 and i % 2 == 0))
             if has_total:
-                write_period(row, total_col, tp, tc, bold, top)
+                # El Total continúa la alternancia
+                write_period(row, total_col, tp, tc, bold, top,
+                             shade=(n_periods % 2 == 0))
 
         row = hrow + 1
         grand = defaultdict(float)
