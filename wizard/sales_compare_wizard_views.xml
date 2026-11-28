@@ -42,7 +42,7 @@
     </record>
 
     <record id="motsoft_sales_compare_wizard_action" model="ir.actions.act_window">
-        <field name="name">Comparativa de ventas por producto</field>
+        <field name="name">Comparativa de Ventas por Producto</field>
         <field name="res_model">motsoft.sales.compare.wizard</field>
         <field name="view_mode">form</field>
         <field name="target">new</field>
