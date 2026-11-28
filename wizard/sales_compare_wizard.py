@@ -315,7 +315,9 @@ class MotsoftSalesCompareWizard(models.TransientModel):
 
         ws.set_default_row(15)  # alto acorde a Arial 11 en las filas no usadas
         ws.freeze_panes(hrow + 1, 1)
+        ws.set_paper(9)  # A4
         ws.set_landscape()
+        ws.set_margins(left=0.20, right=0.20, top=0.20, bottom=0.20)  # márgenes en pulgadas (opcional)
         ws.fit_to_pages(1, 0)
         ws.repeat_rows(hrow)
         wb.close()
