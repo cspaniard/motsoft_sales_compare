@@ -22,6 +22,7 @@ HEADER_DIFF_BG = '#BFBFBF'
 COLOR_POS = '#00863D'
 COLOR_NEG = '#C00000'
 COLOR_ALT_BG = '#AAFFFF'
+COLOR_GRID = '#BFBFBF'
 
 # Formato base de TODAS las celdas (usadas o no)
 BASE_FORMAT = {
@@ -187,6 +188,17 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                 cache[k] = wb.add_format(props)
             return cache[k]
 
+        def grid(top):
+            """Bordes: cuadrícula gris, salvo el superior negro si `top`."""
+            return {
+                'left': 1, 'right': 1, 'bottom': 1,
+                'left_color': COLOR_GRID,
+                'right_color': COLOR_GRID,
+                'bottom_color': COLOR_GRID,
+                'top': 1,
+                'top_color': '#000000' if top else COLOR_GRID,
+            }
+
         num_fmt = '#,##0.00' if decimals else '#,##0'
         pct_fmt = '0.0%'
         labels = self._period_labels()
@@ -229,8 +241,8 @@ class MotsoftSalesCompareWizard(models.TransientModel):
 
         # Escritura de filas
         def diff_format(value, bold, top, is_pct=False, shade=False):
-            kw = {'num_format': pct_fmt if is_pct else num_fmt, 'bold': bold,
-                  'top': 1 if top else 0}
+            kw = {'num_format': pct_fmt if is_pct else num_fmt, 'bold': bold}
+            kw.update(grid(top))
             if shade:
                 kw['bg_color'] = COLOR_ALT_BG
             if colors:
@@ -241,7 +253,8 @@ class MotsoftSalesCompareWizard(models.TransientModel):
             return F(**kw)
 
         def write_period(row, col, prev, curr, bold, top, shade=False):
-            qkw = {'num_format': num_fmt, 'bold': bold, 'top': 1 if top else 0}
+            qkw = {'num_format': num_fmt, 'bold': bold}
+            qkw.update(grid(top))
             if shade:
                 qkw['bg_color'] = COLOR_ALT_BG
             qfmt = F(**qkw)
@@ -263,7 +276,7 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                     ws.write_blank(row, c, None, diff_format(0, bold, top, True, shade))
 
         def write_row(row, label, vals, bold=False, top=False, indent=0):
-            ws.write(row, 0, label, F(bold=bold, indent=indent, top=1 if top else 0))
+            ws.write(row, 0, label, F(bold=bold, indent=indent, **grid(top)))
             tp = tc = 0.0
             for i in range(n_periods):
                 p = vals.get((0, i), 0.0)

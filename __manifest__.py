@@ -37,7 +37,7 @@ configuración y pulse "Exportar" para descargar el archivo.
     # Check https://github.com/odoo/odoo/blob/15.0/odoo/addons/base/data/ir_module_category_data.xml
     # for the full list
     'category': 'Sales',
-    'version': '15.0.2.0',
+    'version': '15.0.3.0',
     'depends': [
         'sale'
     ],
