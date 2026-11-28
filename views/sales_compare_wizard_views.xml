@@ -25,6 +25,7 @@
                         <field name="show_diff_units"/>
                         <field name="show_diff_pct"/>
                         <field name="use_colors"/>
+                        <field name="alt_highlight" attrs="{'invisible': [('granularity', '=', 'year')]}"/>
                     </group>
                 </group>
                 <group states="done">

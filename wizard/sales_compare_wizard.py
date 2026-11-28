@@ -70,6 +70,10 @@ class MotsoftSalesCompareWizard(models.TransientModel):
     show_diff_units = fields.Boolean(string='Columna diferencia en unidades', default=True)
     show_diff_pct = fields.Boolean(string='Columna diferencia porcentual', default=True)
     use_colors = fields.Boolean(string='Usar colores', default=True)
+    alt_highlight = fields.Boolean(
+        string='Resaltar grupos alternos', default=True,
+        help='Aplica un color de fondo alterno a los grupos de comparación '
+             '(trimestres/meses).')
 
     file_data = fields.Binary(string='Archivo', readonly=True)
     file_name = fields.Char(readonly=True)
@@ -178,6 +182,7 @@ class MotsoftSalesCompareWizard(models.TransientModel):
         })
         ws = wb.add_worksheet(_('Comparativa'))
         colors = self.use_colors
+        alt = self.alt_highlight and len(self._period_labels()) > 1
         cache = {}
 
         def F(**kw):
@@ -284,11 +289,10 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                 tp += p
                 tc += c
                 # Grupos pares (0, 2, 4...) con fondo; impares sin fondo
-                write_period(row, 1 + i * per, p, c, bold, top, shade=(n_periods > 1 and i % 2 == 0))
+                write_period(row, 1 + i * per, p, c, bold, top, shade=(alt and i % 2 == 0))
             if has_total:
                 # El Total continúa la alternancia
-                write_period(row, total_col, tp, tc, bold, top,
-                             shade=(n_periods % 2 == 0))
+                write_period(row, total_col, tp, tc, bold, top, shade=(alt and n_periods % 2 == 0))
 
         row = hrow + 1
         grand = defaultdict(float)
