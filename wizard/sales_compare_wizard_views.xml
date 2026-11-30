@@ -14,8 +14,12 @@
                     </group>
                     <group string="Agrupación">
                         <field name="group_by" widget="radio"/>
+                        <field name="include_child_contacts"
+                               attrs="{'invisible': [('group_by', '!=', 'partner')]}"/>
                     </group>
                     <group string="Filtros">
+                        <field name="customer_ids" widget="many2many_tags"
+                               placeholder="Vacío = todos los clientes"/>
                         <field name="user_ids" widget="many2many_tags"
                                placeholder="Vacío = todos los comerciales"/>
                         <field name="partner_ids" widget="many2many_tags"

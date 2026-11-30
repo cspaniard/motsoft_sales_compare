@@ -48,32 +48,54 @@ class MotsoftSalesCompareWizard(models.TransientModel):
     _name = 'motsoft.sales.compare.wizard'
     _description = 'Asistente comparativa de ventas por producto'
 
-    state = fields.Selection([('choose', 'Configuración'), ('done', 'Hecho')],
-                             default='choose')
+    state = fields.Selection([('choose', 'Configuración'), ('done', 'Hecho')], default='choose')
+
     company_id = fields.Many2one('res.company', string='Empresa', required=True,
                                  default=lambda self: self.env.company)
+
     group_by = fields.Selection([
         ('shipping', 'Dirección de entrega'),
         ('partner', 'Nombre del cliente'),
     ], string='Agrupar por', required=True, default='shipping')
+
+    include_child_contacts = fields.Boolean(
+        string='Incluir contactos hijos',
+        default=True,
+        help='Agrupa por cliente sumando los datos de sus contactos hijos '
+             '(direcciones de entrega, contactos, etc.) para estudiar al cliente en su conjunto.')
+
     granularity = fields.Selection([
         ('year', 'Anual'),
         ('quarter', 'Trimestral'),
         ('month', 'Mensual'),
     ], string='Comparativa', required=True, default='quarter')
+
     year = fields.Integer(string='Año de estudio', required=True,
                           default=lambda self: fields.Date.context_today(self).year)
+
+    customer_ids = fields.Many2many(
+        'res.partner', 'motsoft_scw_customer_rel', 'wizard_id', 'customer_id',
+        string='Clientes',
+        domain=['|',
+                ('customer_rank', '>', 0),
+                ('parent_id.customer_rank', '>', 0),
+        ],
+        help='Se filtra por el cliente del pedido. Vacío = todos.')
+
     partner_ids = fields.Many2many(
         'res.partner', 'motsoft_scw_partner_rel', 'wizard_id', 'partner_id',
         string='Direcciones de cliente',
         help='Se filtra por la dirección de entrega del pedido. Vacío = todas.')
+
     user_ids = fields.Many2many(
         'res.users', 'motsoft_scw_user_rel', 'wizard_id', 'user_id',
         string='Comerciales', domain=[('share', '=', False)],
         help='Vacío = todos los comerciales.')
+
     show_diff_units = fields.Boolean(string='Columna diferencia en unidades', default=True)
     show_diff_pct = fields.Boolean(string='Columna diferencia porcentual', default=True)
     use_colors = fields.Boolean(string='Usar colores', default=True)
+
     alt_highlight = fields.Boolean(
         string='Resaltar grupos alternos', default=True,
         help='Aplica un color de fondo alterno a los grupos de comparación '
@@ -81,6 +103,10 @@ class MotsoftSalesCompareWizard(models.TransientModel):
 
     file_data = fields.Binary(string='Archivo', readonly=True)
     file_name = fields.Char(readonly=True)
+
+    @api.onchange('group_by')
+    def _onchange_group_by(self):
+        self.include_child_contacts = self.group_by == 'partner'
 
     # ------------------------------------------------------------------
     # Datos
@@ -106,23 +132,43 @@ class MotsoftSalesCompareWizard(models.TransientModel):
         quantities[grupo][producto][(PREVIOUS_YEAR | STUDY_YEAR, indice_periodo)] = unidades
         """
         self.ensure_one()
+
         study_year = self.year
         user_timezone = pytz.timezone(self.env.user.tz or 'UTC')
+
         # Margen de un día para no perder pedidos por la zona horaria;
         # el año real se decide después en hora local del usuario.
         date_from = datetime(study_year - 1, 1, 1) - timedelta(days=1)
         date_to = datetime(study_year + 1, 1, 1) + timedelta(days=1)
+
         order_domain = [
             ('state', 'in', ('sale', 'done')),
             ('date_order', '>=', date_from),
             ('date_order', '<', date_to),
             ('company_id', '=', self.company_id.id),
         ]
+
         if self.partner_ids:
             order_domain.append(('partner_shipping_id', 'in', self.partner_ids.ids))
+
         if self.user_ids:
             order_domain.append(('user_id', 'in', self.user_ids.ids))
+
+        is_consolidated_by_customer = (self.group_by == 'partner' and
+                                       self.include_child_contacts)
+
+        if self.customer_ids:
+            # Agrupando por dirección o consolidando por cliente, se incluyen los
+            # pedidos de los contactos hijos del cliente seleccionado.
+            # Agrupando solo por cliente, únicamente los del propio cliente.
+            customer_operator = ('child_of'
+                                 if self.group_by == 'shipping' or is_consolidated_by_customer
+                                 else 'in')
+
+            order_domain.append(('partner_id', customer_operator, self.customer_ids.ids))
+
         orders = self.env['sale.order'].search(order_domain)
+
         order_lines = self.env['sale.order.line'].search([
             ('order_id', 'in', orders.ids),
             ('display_type', '=', False),
@@ -149,8 +195,12 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                 if self.group_by == 'shipping':
                     partner = order.partner_shipping_id or order.partner_id
                     raw_group_name = partner.display_name
+                elif is_consolidated_by_customer:
+                    # Cliente "padre" (commercial partner): suma todos sus contactos hijos
+                    raw_group_name = order.partner_id.commercial_partner_id.name
                 else:
                     raw_group_name = order.partner_id.name
+
                 order_info = order_info_cache[order.id] = (
                     year_slot,
                     self._period_index(local_order_date.month),
@@ -167,9 +217,11 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                         display_default_code=False).display_name)
 
             quantity = order_line.product_uom_qty
+
             if quantity != int(quantity):
                 has_decimals = True
             quantities[group_name][product_names[product_id]][(year_slot, period_index)] += quantity
+
         return quantities, has_decimals
 
     # ------------------------------------------------------------------
@@ -373,19 +425,25 @@ class MotsoftSalesCompareWizard(models.TransientModel):
     # ------------------------------------------------------------------
     def action_export(self):
         self.ensure_one()
+
         if xlsxwriter is None:
             raise UserError(_('Falta la librería python xlsxwriter.'))
+
         if self.year < 1900 or self.year > 2200:
             raise UserError(_('El año de estudio no es válido.'))
+
         quantities, has_decimals = self._collect_data()
+
         if not quantities:
             raise UserError(_('No hay pedidos de venta confirmados con esos filtros '
                               'en %s-%s.') % (self.year - 1, self.year))
+
         xlsx_content = self._build_xlsx(quantities, has_decimals)
         self.write({
             'file_data': base64.b64encode(xlsx_content),
             'file_name': 'comparativa_ventas_%s_%s.xlsx' % (self.year - 1, self.year),
         })
+
         return {
             'type': 'ir.actions.act_url',
             'url': '/web/content/?model=%s&id=%s&field=file_data'
