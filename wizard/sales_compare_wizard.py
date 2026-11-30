@@ -179,9 +179,11 @@ class MotsoftSalesCompareWizard(models.TransientModel):
         product_names = {}
         quantities = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
         has_decimals = False
+
         for order_line in order_lines:
             order = order_line.order_id
             order_info = order_info_cache.get(order.id)
+
             if order_info is None:
                 local_order_date = pytz.utc.localize(order.date_order).astimezone(user_timezone)
 
@@ -249,6 +251,7 @@ class MotsoftSalesCompareWizard(models.TransientModel):
             properties = dict(BASE_FORMAT)
             properties.update(format_properties)
             cache_key = tuple(sorted(properties.items()))
+
             if cache_key not in format_cache:
                 format_cache[cache_key] = workbook.add_format(properties)
             return format_cache[cache_key]
@@ -265,7 +268,7 @@ class MotsoftSalesCompareWizard(models.TransientModel):
             }
 
         number_format = '#,##0.00' if has_decimals else '#,##0'
-        percent_format = '0.0%'
+        percent_format = '#,##0.0%'
         columns_per_period = 2 + int(self.show_diff_units) + int(self.show_diff_pct)
 
         # Cabecera superior
@@ -283,8 +286,10 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                                    align='center', valign='vcenter', text_wrap=True)
 
         worksheet.set_row(header_row, 30)
+
         first_header = (_('Cliente / Producto') if self.group_by == 'partner'
                         else _('Dirección / Producto'))
+
         worksheet.write(header_row, 0, first_header, get_header_format())
 
         def write_period_headers(first_column, label):
@@ -316,7 +321,9 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                 'num_format': percent_format if is_percent else number_format,
                 'bold': is_bold,
             }
+
             format_properties.update(get_grid_borders(has_top_border))
+
             if is_shaded:
                 format_properties['bg_color'] = COLOR_ALTERNATE_BACKGROUND
             if use_colors:
@@ -324,12 +331,15 @@ class MotsoftSalesCompareWizard(models.TransientModel):
                     format_properties['font_color'] = COLOR_POSITIVE
                 elif value < 0:
                     format_properties['font_color'] = COLOR_NEGATIVE
+
             return get_cell_format(**format_properties)
 
         def write_period_cells(row, first_column, previous_quantity, current_quantity,
                                is_bold, has_top_border, is_shaded=False):
+
             quantity_properties = {'num_format': number_format, 'bold': is_bold}
             quantity_properties.update(get_grid_borders(has_top_border))
+
             if is_shaded:
                 quantity_properties['bg_color'] = COLOR_ALTERNATE_BACKGROUND
             quantity_format = get_cell_format(**quantity_properties)
