@@ -85,6 +85,10 @@ class MotsoftSalesCompareWizard(models.TransientModel):
     partner_ids = fields.Many2many(
         'res.partner', 'motsoft_scw_partner_rel', 'wizard_id', 'partner_id',
         string='Direcciones de cliente',
+        domain=['|',
+                ('customer_rank', '>', 0),
+                ('parent_id.customer_rank', '>', 0),
+        ],
         help='Se filtra por la dirección de entrega del pedido. Vacío = todas.')
 
     user_ids = fields.Many2many(
