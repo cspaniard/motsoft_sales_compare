@@ -16,12 +16,12 @@ try:
 except ImportError:  # pragma: no cover
     xlsxwriter = None
 
-MAX_COL = 16383  # última columna de Excel (XFD)
-HEADER_BG = '#D9D9D9'
-HEADER_DIFF_BG = '#BFBFBF'
-COLOR_POS = '#00863D'
-COLOR_NEG = '#C00000'
-COLOR_ALT_BG = '#AAFFFF'
+MAX_COLUMN_INDEX = 16383  # última columna de Excel (XFD)
+HEADER_BACKGROUND = '#D9D9D9'
+HEADER_DIFFERENCE_BACKGROUND = '#BFBFBF'
+COLOR_POSITIVE = '#00863D'
+COLOR_NEGATIVE = '#C00000'
+COLOR_ALTERNATE_BACKGROUND = '#AAFFFF'
 COLOR_GRID = '#BFBFBF'
 
 # Formato base de TODAS las celdas (usadas o no)
@@ -31,12 +31,16 @@ BASE_FORMAT = {
     'valign': 'vcenter',
 }
 
+# Índices de las dos columnas de año dentro de los datos
+PREVIOUS_YEAR = 0
+STUDY_YEAR = 1
+
 
 def _strip_accents(text):
     """Quita acentos pero conserva ñ/Ñ: 'Ángel Muñoz' -> 'Angel Muñoz'."""
     text = (text or '').replace('ñ', '\x00a').replace('Ñ', '\x00b')
     text = unicodedata.normalize('NFD', text)
-    text = ''.join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = ''.join(char for char in text if unicodedata.category(char) != 'Mn')
     return text.replace('\x00a', 'ñ').replace('\x00b', 'Ñ')
 
 
@@ -90,241 +94,277 @@ class MotsoftSalesCompareWizard(models.TransientModel):
 
     def _period_labels(self):
         if self.granularity == 'month':
-            return [format_date(self.env, date(2000, m, 1), date_format='LLLL').capitalize()
-                    for m in range(1, 13)]
+            return [format_date(self.env, date(2000, month, 1), date_format='LLLL').capitalize()
+                    for month in range(1, 13)]
         if self.granularity == 'quarter':
-            return [_('T%s') % q for q in range(1, 5)]
+            return [_('T%s') % quarter for quarter in range(1, 5)]
         return ['']
 
     def _collect_data(self):
-        """Devuelve (data, hay_decimales).
+        """Devuelve (quantities, has_decimals).
 
-        data[grupo][producto][(0|1, indice_periodo)] = unidades
-        0 = año anterior, 1 = año de estudio.
+        quantities[grupo][producto][(PREVIOUS_YEAR | STUDY_YEAR, indice_periodo)] = unidades
         """
         self.ensure_one()
-        year = self.year
-        tz = pytz.timezone(self.env.user.tz or 'UTC')
+        study_year = self.year
+        user_timezone = pytz.timezone(self.env.user.tz or 'UTC')
         # Margen de un día para no perder pedidos por la zona horaria;
         # el año real se decide después en hora local del usuario.
-        start = datetime(year - 1, 1, 1) - timedelta(days=1)
-        end = datetime(year + 1, 1, 1) + timedelta(days=1)
-        domain = [
+        date_from = datetime(study_year - 1, 1, 1) - timedelta(days=1)
+        date_to = datetime(study_year + 1, 1, 1) + timedelta(days=1)
+        order_domain = [
             ('state', 'in', ('sale', 'done')),
-            ('date_order', '>=', start),
-            ('date_order', '<', end),
+            ('date_order', '>=', date_from),
+            ('date_order', '<', date_to),
             ('company_id', '=', self.company_id.id),
         ]
         if self.partner_ids:
-            domain.append(('partner_shipping_id', 'in', self.partner_ids.ids))
+            order_domain.append(('partner_shipping_id', 'in', self.partner_ids.ids))
         if self.user_ids:
-            domain.append(('user_id', 'in', self.user_ids.ids))
-        orders = self.env['sale.order'].search(domain)
-        lines = self.env['sale.order.line'].search([
+            order_domain.append(('user_id', 'in', self.user_ids.ids))
+        orders = self.env['sale.order'].search(order_domain)
+        order_lines = self.env['sale.order.line'].search([
             ('order_id', 'in', orders.ids),
             ('display_type', '=', False),
             ('product_id', '!=', False),
         ])
 
-        order_cache = {}
+        order_info_cache = {}
         product_names = {}
-        data = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
-        decimals = False
-        for line in lines:
-            order = line.order_id
-            info = order_cache.get(order.id)
-            if info is None:
-                local = pytz.utc.localize(order.date_order).astimezone(tz)
+        quantities = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
+        has_decimals = False
+        for order_line in order_lines:
+            order = order_line.order_id
+            order_info = order_info_cache.get(order.id)
+            if order_info is None:
+                local_order_date = pytz.utc.localize(order.date_order).astimezone(user_timezone)
 
-                if local.year == year:
-                    col = 1
-                elif local.year == year - 1:
-                    col = 0
+                if local_order_date.year == study_year:
+                    year_slot = STUDY_YEAR
+                elif local_order_date.year == study_year - 1:
+                    year_slot = PREVIOUS_YEAR
                 else:
-                    col = None
+                    year_slot = None
 
                 if self.group_by == 'shipping':
                     partner = order.partner_shipping_id or order.partner_id
-                    key = partner.display_name
+                    raw_group_name = partner.display_name
                 else:
-                    key = order.partner_id.name
-                info = order_cache[order.id] = (
-                    col, self._period_index(local.month),
-                    _strip_accents(key) or _('(Sin nombre)'))
+                    raw_group_name = order.partner_id.name
+                order_info = order_info_cache[order.id] = (
+                    year_slot,
+                    self._period_index(local_order_date.month),
+                    _strip_accents(raw_group_name) or _('(Sin nombre)'))
 
-            col, idx, key = info
-            if col is None:
+            year_slot, period_index, group_name = order_info
+            if year_slot is None:
                 continue
-            pid = line.product_id.id
+            product_id = order_line.product_id.id
 
-            if pid not in product_names:
-                product_names[pid] = _strip_accents(
-                    line.product_id.with_context(
+            if product_id not in product_names:
+                product_names[product_id] = _strip_accents(
+                    order_line.product_id.with_context(
                         display_default_code=False).display_name)
 
-            qty = line.product_uom_qty
-            if qty != int(qty):
-                decimals = True
-            data[key][product_names[pid]][(col, idx)] += qty
-        return data, decimals
+            quantity = order_line.product_uom_qty
+            if quantity != int(quantity):
+                has_decimals = True
+            quantities[group_name][product_names[product_id]][(year_slot, period_index)] += quantity
+        return quantities, has_decimals
 
     # ------------------------------------------------------------------
     # XLSX
     # ------------------------------------------------------------------
-    def _build_xlsx(self, data, decimals):
+    def _build_xlsx(self, quantities, has_decimals):
         self.ensure_one()
-        year = self.year
+        study_year = self.year
+        previous_year = study_year - 1
 
         output = io.BytesIO()
-        wb = xlsxwriter.Workbook(output, {
+        workbook = xlsxwriter.Workbook(output, {
             'in_memory': True,
             'default_format_properties': dict(BASE_FORMAT),
         })
-        ws = wb.add_worksheet(_('Comparativa'))
-        colors = self.use_colors
-        alt = self.alt_highlight and len(self._period_labels()) > 1
-        cache = {}
+        worksheet = workbook.add_worksheet(_('Comparativa'))
+        use_colors = self.use_colors
+        period_labels = self._period_labels()
+        period_count = len(period_labels)
+        use_alternate_shading = self.alt_highlight and period_count > 1
+        format_cache = {}
 
-        def F(**kw):
-            props = dict(BASE_FORMAT)
-            props.update(kw)
-            k = tuple(sorted(props.items()))
-            if k not in cache:
-                cache[k] = wb.add_format(props)
-            return cache[k]
+        def get_cell_format(**format_properties):
+            """Devuelve un formato de celda reutilizable (con caché)."""
+            properties = dict(BASE_FORMAT)
+            properties.update(format_properties)
+            cache_key = tuple(sorted(properties.items()))
+            if cache_key not in format_cache:
+                format_cache[cache_key] = workbook.add_format(properties)
+            return format_cache[cache_key]
 
-        def grid(top):
-            """Bordes: cuadrícula gris, salvo el superior negro si `top`."""
+        def get_grid_borders(has_top_border):
+            """Bordes: cuadrícula gris, salvo el superior negro si `has_top_border`."""
             return {
                 'left': 1, 'right': 1, 'bottom': 1,
                 'left_color': COLOR_GRID,
                 'right_color': COLOR_GRID,
                 'bottom_color': COLOR_GRID,
                 'top': 1,
-                'top_color': '#000000' if top else COLOR_GRID,
+                'top_color': '#000000' if has_top_border else COLOR_GRID,
             }
 
-        num_fmt = '#,##0.00' if decimals else '#,##0'
-        pct_fmt = '0.0%'
-        labels = self._period_labels()
-        n_periods = len(labels)
-        per = 2 + int(self.show_diff_units) + int(self.show_diff_pct)
+        number_format = '#,##0.00' if has_decimals else '#,##0'
+        percent_format = '0.0%'
+        columns_per_period = 2 + int(self.show_diff_units) + int(self.show_diff_pct)
 
         # Cabecera superior
-        ws.write(0, 0, _('Empresa: %s') % self.company_id.name, F(bold=True, font_size=12))
-        ws.write(1, 0, _('Periodo: %s-%s') % (year - 1, year), F(bold=True))
+        worksheet.write(0, 0, _('Empresa: %s') % self.company_id.name,
+                        get_cell_format(bold=True, font_size=12))
+        worksheet.write(1, 0, _('Periodo: %s-%s') % (previous_year, study_year),
+                        get_cell_format(bold=True))
 
         # Cabeceras de columnas
-        hrow = 3
+        header_row = 3
 
-        def H(diff=False):
-            return F(bold=True, bg_color=HEADER_DIFF_BG if diff else HEADER_BG,
-                     border=1, align='center', valign='vcenter', text_wrap=True)
+        def get_header_format(is_difference=False):
+            background = HEADER_DIFFERENCE_BACKGROUND if is_difference else HEADER_BACKGROUND
+            return get_cell_format(bold=True, bg_color=background, border=1,
+                                   align='center', valign='vcenter', text_wrap=True)
 
-        ws.set_row(hrow, 30)
-        ws.write(hrow, 0, _('Cliente / Producto') if self.group_by == 'partner'
-                 else _('Dirección / Producto'), H())
+        worksheet.set_row(header_row, 30)
+        first_header = (_('Cliente / Producto') if self.group_by == 'partner'
+                        else _('Dirección / Producto'))
+        worksheet.write(header_row, 0, first_header, get_header_format())
 
-        def write_headers(col, label):
-            sep = (label + ' ') if label else ''
-            ws.write(hrow, col, '%s%s' % (sep, year - 1), H())
-            ws.write(hrow, col + 1, '%s%s' % (sep, year), H())
-            c = col + 2
+        def write_period_headers(first_column, label):
+            prefix = (label + ' ') if label else ''
+            worksheet.write(header_row, first_column,
+                            '%s%s' % (prefix, previous_year), get_header_format())
+            worksheet.write(header_row, first_column + 1,
+                            '%s%s' % (prefix, study_year), get_header_format())
+            column = first_column + 2
             if self.show_diff_units:
-                ws.write(hrow, c, _('Dif. uds.'), H(True))
-                c += 1
+                worksheet.write(header_row, column, _('Dif. uds.'), get_header_format(True))
+                column += 1
             if self.show_diff_pct:
-                ws.write(hrow, c, _('Dif. %'), H(True))
+                worksheet.write(header_row, column, _('Dif. %'), get_header_format(True))
 
-        for i, label in enumerate(labels):
-            write_headers(1 + i * per, label)
-        total_col = 1 + n_periods * per
-        has_total = n_periods > 1
-        if has_total:
-            write_headers(total_col, _('Total'))
-        last_col = total_col + per - 1 if has_total else total_col - 1
+        for period_position, label in enumerate(period_labels):
+            write_period_headers(1 + period_position * columns_per_period, label)
+        total_first_column = 1 + period_count * columns_per_period
+        has_total_block = period_count > 1
+        if has_total_block:
+            write_period_headers(total_first_column, _('Total'))
+        last_used_column = (total_first_column + columns_per_period - 1
+                            if has_total_block else total_first_column - 1)
 
         # Escritura de filas
-        def diff_format(value, bold, top, is_pct=False, shade=False):
-            kw = {'num_format': pct_fmt if is_pct else num_fmt, 'bold': bold}
-            kw.update(grid(top))
-            if shade:
-                kw['bg_color'] = COLOR_ALT_BG
-            if colors:
+        def get_difference_format(value, is_bold, has_top_border,
+                                  is_percent=False, is_shaded=False):
+            format_properties = {
+                'num_format': percent_format if is_percent else number_format,
+                'bold': is_bold,
+            }
+            format_properties.update(get_grid_borders(has_top_border))
+            if is_shaded:
+                format_properties['bg_color'] = COLOR_ALTERNATE_BACKGROUND
+            if use_colors:
                 if value > 0:
-                    kw['font_color'] = COLOR_POS
+                    format_properties['font_color'] = COLOR_POSITIVE
                 elif value < 0:
-                    kw['font_color'] = COLOR_NEG
-            return F(**kw)
+                    format_properties['font_color'] = COLOR_NEGATIVE
+            return get_cell_format(**format_properties)
 
-        def write_period(row, col, prev, curr, bold, top, shade=False):
-            qkw = {'num_format': num_fmt, 'bold': bold}
-            qkw.update(grid(top))
-            if shade:
-                qkw['bg_color'] = COLOR_ALT_BG
-            qfmt = F(**qkw)
-            for off, val in ((0, prev), (1, curr)):
-                if val:
-                    ws.write_number(row, col + off, val, qfmt)
+        def write_period_cells(row, first_column, previous_quantity, current_quantity,
+                               is_bold, has_top_border, is_shaded=False):
+            quantity_properties = {'num_format': number_format, 'bold': is_bold}
+            quantity_properties.update(get_grid_borders(has_top_border))
+            if is_shaded:
+                quantity_properties['bg_color'] = COLOR_ALTERNATE_BACKGROUND
+            quantity_format = get_cell_format(**quantity_properties)
+
+            for year_offset, value in ((0, previous_quantity), (1, current_quantity)):
+                if value:
+                    worksheet.write_number(row, first_column + year_offset, value, quantity_format)
                 else:
-                    ws.write_blank(row, col + off, None, qfmt)
-            c = col + 2
+                    worksheet.write_blank(row, first_column + year_offset, None, quantity_format)
+
+            column = first_column + 2
             if self.show_diff_units:
-                d = round(curr - prev, 6)
-                ws.write_number(row, c, d, diff_format(d, bold, top, False, shade))
-                c += 1
+                difference_units = round(current_quantity - previous_quantity, 6)
+                worksheet.write_number(
+                    row, column, difference_units,
+                    get_difference_format(difference_units, is_bold, has_top_border,
+                                          False, is_shaded))
+                column += 1
             if self.show_diff_pct:
-                if prev:
-                    p = (curr - prev) / prev
-                    ws.write_number(row, c, p, diff_format(p, bold, top, True, shade))
+                if previous_quantity:
+                    difference_percent = (current_quantity - previous_quantity) / previous_quantity
+                    worksheet.write_number(
+                        row, column, difference_percent,
+                        get_difference_format(difference_percent, is_bold, has_top_border,
+                                              True, is_shaded))
                 else:
-                    ws.write_blank(row, c, None, diff_format(0, bold, top, True, shade))
+                    worksheet.write_blank(
+                        row, column, None,
+                        get_difference_format(0, is_bold, has_top_border, True, is_shaded))
 
-        def write_row(row, label, vals, bold=False, top=False, indent=0):
-            ws.write(row, 0, label, F(bold=bold, indent=indent, **grid(top)))
-            tp = tc = 0.0
-            for i in range(n_periods):
-                p = vals.get((0, i), 0.0)
-                c = vals.get((1, i), 0.0)
-                tp += p
-                tc += c
+        def write_data_row(row, label, quantities_by_period,
+                           is_bold=False, has_top_border=False, indent=0):
+            worksheet.write(row, 0, label,
+                            get_cell_format(bold=is_bold, indent=indent,
+                                            **get_grid_borders(has_top_border)))
+            total_previous = total_current = 0.0
+            for period_position in range(period_count):
+                previous_quantity = quantities_by_period.get((PREVIOUS_YEAR, period_position), 0.0)
+                current_quantity = quantities_by_period.get((STUDY_YEAR, period_position), 0.0)
+                total_previous += previous_quantity
+                total_current += current_quantity
                 # Grupos pares (0, 2, 4...) con fondo; impares sin fondo
-                write_period(row, 1 + i * per, p, c, bold, top, shade=(alt and i % 2 == 0))
-            if has_total:
+                write_period_cells(
+                    row, 1 + period_position * columns_per_period,
+                    previous_quantity, current_quantity, is_bold, has_top_border,
+                    is_shaded=(use_alternate_shading and period_position % 2 == 0))
+            if has_total_block:
                 # El Total continúa la alternancia
-                write_period(row, total_col, tp, tc, bold, top, shade=(alt and n_periods % 2 == 0))
+                write_period_cells(
+                    row, total_first_column, total_previous, total_current,
+                    is_bold, has_top_border,
+                    is_shaded=(use_alternate_shading and period_count % 2 == 0))
 
-        row = hrow + 1
-        grand = defaultdict(float)
-        for key in sorted(data, key=lambda k: k.lower()):
-            products = data[key]
-            totals = defaultdict(float)
-            for vals in products.values():
-                for k, v in vals.items():
-                    totals[k] += v
-                    grand[k] += v
-            write_row(row, key, totals, bold=True, top=True)
-            row += 1
-            for pname in sorted(products, key=lambda k: k.lower()):
-                write_row(row, pname, products[pname], indent=2)
-                row += 1
-        write_row(row + 1, _('TOTAL GENERAL'), grand, bold=True, top=True)
+        current_row = header_row + 1
+        grand_totals = defaultdict(float)
+        for group_name in sorted(quantities, key=lambda name: name.lower()):
+            quantities_by_product = quantities[group_name]
+            group_totals = defaultdict(float)
+            for quantities_by_period in quantities_by_product.values():
+                for period_key, quantity in quantities_by_period.items():
+                    group_totals[period_key] += quantity
+                    grand_totals[period_key] += quantity
+            write_data_row(current_row, group_name, group_totals,
+                           is_bold=True, has_top_border=True)
+            current_row += 1
+            for product_name in sorted(quantities_by_product, key=lambda name: name.lower()):
+                write_data_row(current_row, product_name,
+                               quantities_by_product[product_name], indent=2)
+                current_row += 1
+        write_data_row(current_row + 1, _('TOTAL GENERAL'), grand_totals,
+                       is_bold=True, has_top_border=True)
 
-        base_fmt = F()
+        default_format = get_cell_format()
 
-        ws.set_column(0, 0, 48, base_fmt)
-        if last_col >= 1:
-            ws.set_column(1, last_col, 13, base_fmt)
-        ws.set_column(last_col + 1, MAX_COL, None, base_fmt)
+        worksheet.set_column(0, 0, 48, default_format)
+        if last_used_column >= 1:
+            worksheet.set_column(1, last_used_column, 13, default_format)
+        worksheet.set_column(last_used_column + 1, MAX_COLUMN_INDEX, None, default_format)
 
-        ws.set_default_row(15)  # alto acorde a Arial 11 en las filas no usadas
-        ws.freeze_panes(hrow + 1, 1)
-        ws.set_paper(9)  # A4
-        ws.set_landscape()
-        ws.set_margins(left=0.20, right=0.20, top=0.20, bottom=0.20)  # márgenes en pulgadas (opcional)
-        ws.fit_to_pages(1, 0)
-        ws.repeat_rows(hrow)
-        wb.close()
+        worksheet.set_default_row(15)  # alto acorde a Arial 11 en las filas no usadas
+        worksheet.freeze_panes(header_row + 1, 1)
+        worksheet.set_paper(9)  # A4
+        worksheet.set_landscape()
+        worksheet.set_margins(left=0.20, right=0.20, top=0.20, bottom=0.20)  # pulgadas
+        worksheet.fit_to_pages(1, 0)
+        worksheet.repeat_rows(header_row)
+        workbook.close()
 
         return output.getvalue()
 
@@ -337,13 +377,13 @@ class MotsoftSalesCompareWizard(models.TransientModel):
             raise UserError(_('Falta la librería python xlsxwriter.'))
         if self.year < 1900 or self.year > 2200:
             raise UserError(_('El año de estudio no es válido.'))
-        data, decimals = self._collect_data()
-        if not data:
+        quantities, has_decimals = self._collect_data()
+        if not quantities:
             raise UserError(_('No hay pedidos de venta confirmados con esos filtros '
                               'en %s-%s.') % (self.year - 1, self.year))
-        content = self._build_xlsx(data, decimals)
+        xlsx_content = self._build_xlsx(quantities, has_decimals)
         self.write({
-            'file_data': base64.b64encode(content),
+            'file_data': base64.b64encode(xlsx_content),
             'file_name': 'comparativa_ventas_%s_%s.xlsx' % (self.year - 1, self.year),
         })
         return {
